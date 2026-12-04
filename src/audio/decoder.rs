@@ -1,5 +1,5 @@
-//! File decoding: symphonia (or the pure-Rust Opus decoder) → interleaved
-//! stereo f32 → rubato → 48 kHz.
+//! File decoding: symphonia (plus pure-Rust Opus and AAC decoders where
+//! symphonia has none or falls short) → interleaved stereo f32 → rubato → 48 kHz.
 //!
 //! Whole files are decoded up front (soundboard clips are short) so the RT
 //! thread only ever copies out of a ready buffer.
@@ -10,12 +10,14 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 
 use super::engine::{CHANNELS, Clip, SAMPLE_RATE};
 
@@ -98,24 +100,16 @@ fn decode_symphonia(path: &Path) -> Result<Pcm> {
     let params =
         track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("no audio codec parameters"))?;
     let rate = params.sample_rate.unwrap_or(SAMPLE_RATE);
+    if let Some(aac) = aac_decoder(params) {
+        return decode_aac(path, format.as_mut(), track_id, aac, rate);
+    }
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .context("unsupported codec")?;
 
     let mut pcm = Pcm { rate, stereo: Vec::new() };
     let mut scratch: Vec<f32> = Vec::new();
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            // Chained OGG streams etc.: treat as the end of the clip.
-            Err(SymError::ResetRequired) => break,
-            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e).context("demuxing"),
-        };
-        if packet.track_id != track_id {
-            continue;
-        }
+    while let Some(packet) = next_packet(format.as_mut(), track_id)? {
         match decoder.decode(&packet) {
             Ok(buf) => {
                 let spec = buf.spec();
@@ -131,6 +125,61 @@ fn decode_symphonia(path: &Path) -> Result<Pcm> {
             Err(e) => return Err(e).context("decoding"),
         }
     }
+    Ok(pcm)
+}
+
+/// The next packet of `track_id`, or `None` at the end of the clip.
+fn next_packet(format: &mut dyn FormatReader, track_id: u32) -> Result<Option<Packet>> {
+    loop {
+        match format.next_packet() {
+            Ok(Some(p)) if p.track_id == track_id => return Ok(Some(p)),
+            Ok(Some(_)) => {} // another track (e.g. the video of an .mp4)
+            Ok(None) => return Ok(None),
+            // Chained OGG streams etc.: treat as the end of the clip.
+            Err(SymError::ResetRequired) => return Ok(None),
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e).context("demuxing"),
+        }
+    }
+}
+
+/// AAC in MP4/M4A goes to `rusty_aac`: symphonia only decodes plain AAC-LC,
+/// while `rusty_aac` also handles HE-AAC v1/v2 (SBR + Parametric Stereo), which
+/// most low-bitrate clips use (TikTok and YouTube Shorts downloads, for one).
+fn aac_decoder(params: &AudioCodecParameters) -> Option<rusty_aac::AacDecoder> {
+    if params.codec != CODEC_ID_AAC {
+        return None;
+    }
+    // The MP4 `esds` AudioSpecificConfig; raw ADTS streams have none and stay with symphonia.
+    let asc = params.extra_data.as_deref()?;
+    rusty_aac::AacDecoder::with_config_bytes(asc)
+        .inspect_err(|e| log::debug!("rusty_aac rejected the AAC config ({e}); using symphonia"))
+        .ok()
+}
+
+fn decode_aac(
+    path: &Path,
+    format: &mut dyn FormatReader,
+    track_id: u32,
+    mut decoder: rusty_aac::AacDecoder,
+    rate: u32,
+) -> Result<Pcm> {
+    let mut pcm = Pcm { rate: decoder.output_sample_rate().unwrap_or(rate), stereo: Vec::new() };
+    while let Some(packet) = next_packet(format, track_id)? {
+        match decoder.decode(&packet.data, None) {
+            Ok(frame) => {
+                pcm.rate = frame.sample_rate;
+                pcm.push(&frame.samples, frame.channels as usize);
+            }
+            Err(rusty_aac::Error::Again) => {}
+            Err(e) => log::debug!("{}: skipping bad AAC frame: {e}", path.display()),
+        }
+    }
+    // AAC starts with encoder priming (≈46 ms for LC, ≈150 ms for HE-AAC) that
+    // the MP4 edit list says to skip; symphonia doesn't apply edit lists, so drop
+    // the leading digital silence instead: sounds must start on the trigger.
+    let lead = pcm.stereo.iter().position(|s| s.abs() > 1e-4).unwrap_or(pcm.stereo.len()) / CHANNELS;
+    pcm.stereo.drain(..lead * CHANNELS);
     Ok(pcm)
 }
 

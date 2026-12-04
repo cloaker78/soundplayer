@@ -19,6 +19,7 @@ pipewire = { version = "0.10", features = ["v0_3_49"] }
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "pcm", "adpcm", "flac", "ogg", "vorbis", "isomp4", "aac", "alac", "mkv", "all-meta"] }
 rubato = "5"
 opus-rs = "0.1"
+rusty_aac = "2.3"
 ogg = "0.9"
 arc-swap = "1"
 

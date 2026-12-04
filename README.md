@@ -16,6 +16,8 @@ It works like Soundpad does on Windows, and does nothing more:
   and persistent settings.
 
 Supported formats: `.mp3 .wav .ogg .flac .opus .m4a` (also `.oga .aac .mp4 .webm .mka`).
+Audio inside `.mp4`/`.m4a` can be AAC-LC or HE-AAC v1/v2, the low-bitrate kind
+TikTok and YouTube Shorts downloads use, and the video track is ignored.
 Everything is resampled to 48 kHz stereo at load time.
 
 ![Soundplayer main window](docs/screenshot.png)
@@ -175,7 +177,7 @@ src/
 ├── audio/
 │   ├── mod.rs         Controller (play/stop/seek/volume/mode), LRU clip cache, loader threads
 │   ├── engine.rs      lock-free real-time mixer shared by both PipeWire streams
-│   ├── decoder.rs     symphonia → stereo f32 → rubato → 48 kHz
+│   ├── decoder.rs     symphonia (rusty_aac for MP4 AAC) → stereo f32 → rubato → 48 kHz
 │   └── opus.rs        Ogg Opus via ogg + opus-rs (symphonia has no Opus decoder)
 ├── pw/
 │   └── mod.rs         PipeWire thread: virtual mic, streams, registry, link management
@@ -233,7 +235,7 @@ hotkey never waits for the GUI thread (which may be hidden or throttled).
 ### Dependencies (all Rust, no subprocesses)
 
 `eframe`/`egui`/`egui_extras` (GUI) · `pipewire` (audio graph) · `symphonia`,
-`ogg`, `opus-rs` (decoding) · `rubato` (resampling) · `arc-swap` (lock-free
+`ogg`, `opus-rs`, `rusty_aac` (decoding) · `rubato` (resampling) · `arc-swap` (lock-free
 voice) · `evdev` (hotkeys) · `ksni` (tray) · `rfd` via the XDG portal (file
 dialogs) · `serde`, `toml`, `directories` (config) · `signal-hook`,
 `crossbeam-channel`, `log`, `env_logger`, `anyhow`, `libc`.
