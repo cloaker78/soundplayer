@@ -8,6 +8,7 @@ mod hotkeys;
 mod pw;
 mod tray;
 mod ui;
+mod update;
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -109,7 +110,7 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,symphonia=error")).init();
     let start_hidden = std::env::args().any(|a| a == "--hidden" || a == "--tray");
 
-    let Some(_instance) = acquire_instance()? else {
+    let Some(instance) = acquire_instance()? else {
         eprintln!("Soundplayer is already running; brought its window to the front.");
         return Ok(());
     };
@@ -135,6 +136,7 @@ fn main() -> Result<()> {
         })
     };
 
+    let updater = update::Updater::spawn(cfg.auto_update, notifier.clone());
     let tray = tray::spawn(waker.clone(), controller.clone());
     listen_for_second_instance(waker.clone());
     handle_signals(waker.clone(), pw.clone())?;
@@ -164,6 +166,7 @@ fn main() -> Result<()> {
         cfg,
         controller: controller.clone(),
         hotkeys,
+        updater,
         pw: pw.clone(),
         notifier,
         events: events_rx,
@@ -185,5 +188,8 @@ fn main() -> Result<()> {
         t.shutdown().wait();
     }
     config::flush();
+    // "Restart" after an update: let the new copy take the single-instance lock.
+    drop(instance);
+    update::relaunch_if_requested();
     result.map_err(|e| anyhow!("GUI error: {e}"))
 }

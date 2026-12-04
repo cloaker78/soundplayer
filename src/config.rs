@@ -48,6 +48,8 @@ pub struct Config {
     pub output_device: Option<String>,
     pub stop_hotkey: Option<Hotkey>,
     pub minimize_to_tray: bool,
+    /// Check GitHub for new builds (and, as an AppImage, install them).
+    pub auto_update: bool,
     /// Upper bound for decoded audio kept in RAM (MiB).
     pub cache_mb: usize,
     /// Requested PipeWire quantum for our streams, in frames at 48 kHz.
@@ -66,6 +68,7 @@ impl Default for Config {
             output_device: None,
             stop_hotkey: None,
             minimize_to_tray: true,
+            auto_update: true,
             cache_mb: 512,
             latency_frames: 256,
             next_id: 1,

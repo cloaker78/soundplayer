@@ -14,6 +14,8 @@ It works like Soundpad does on Windows, and does nothing more:
   *Stop all* hotkey. They work in fullscreen games under both Wayland and X11.
 - Has categories, search, drag & drop of files and folders, a system tray icon
   and persistent settings.
+- Keeps itself up to date: the AppImage installs new builds from GitHub on its
+  own (see [Updates](#updates)).
 
 Supported formats: `.mp3 .wav .ogg .flac .opus .m4a` (also `.oga .aac .mp4 .webm .mka`).
 Audio inside `.mp4`/`.m4a` can be AAC-LC or HE-AAC v1/v2, the low-bitrate kind
@@ -23,6 +25,24 @@ Everything is resampled to 48 kHz stereo at load time.
 ![Soundplayer main window](docs/screenshot.png)
 
 ---
+
+## Download
+
+Get **[Soundplayer-x86_64.AppImage](https://github.com/cloaker78/soundplayer/releases/latest/download/Soundplayer-x86_64.AppImage)**
+from the [latest release](https://github.com/cloaker78/soundplayer/releases/latest), then run:
+
+```bash
+chmod +x Soundplayer-x86_64.AppImage
+```
+
+```bash
+./Soundplayer-x86_64.AppImage
+```
+
+It needs PipeWire and glibc 2.36 or newer (Arch, CachyOS, Fedora 37+, Debian 12+,
+Ubuntu 22.10+), and it updates itself. For global hotkeys, also do
+[step 3](#3-enable-global-hotkeys-evdev) below. To build from source instead,
+start at step 1.
 
 ## 1. Install dependencies (CachyOS / Arch)
 
@@ -78,7 +98,7 @@ cd soundplayer && cargo build --release
 ```
 
 The result is one self-contained binary: `target/release/soundplayer`
-(about 14 MB, stripped). Only `libpipewire-0.3` and libc are linked directly;
+(about 17 MB, stripped). Only `libpipewire-0.3` and libc are linked directly;
 GL, Wayland and X11 libraries are loaded at runtime.
 
 Optionally install it on your `PATH`:
@@ -86,6 +106,11 @@ Optionally install it on your `PATH`:
 ```bash
 install -Dm755 target/release/soundplayer ~/.local/bin/soundplayer
 ```
+
+To pack it into an AppImage yourself, get
+[appimagetool](https://github.com/AppImage/appimagetool/releases) and run
+`APPIMAGETOOL=/path/to/appimagetool packaging/build-appimage.sh`. The result
+lands in `dist/`.
 
 ## 3. Enable global hotkeys (evdev)
 
@@ -163,6 +188,26 @@ in the background and atomically. Besides what the UI sets, you can edit
 `cache_mb` (decoded-clip RAM budget, default 512) and `latency_frames`
 (PipeWire quantum the streams ask for, default 256 = 5.3 ms).
 
+## Updates
+
+Every push to `main` that changes code is built into an AppImage by GitHub
+Actions and published as the
+[`continuous` release](https://github.com/cloaker78/soundplayer/releases/tag/continuous).
+The app checks that release 15 seconds after it starts and every 6 hours after
+that. It compares the release's commit with the commit it was built from, and
+acts only when GitHub says the release is newer, so it never downgrades:
+
+- **AppImage:** the new build is downloaded next to the running file, checked
+  (size, SHA-256, AppImage header) and swapped in atomically. The status bar then
+  shows **⬆ Update installed** with a **Restart** button. If you don't restart,
+  the new version starts next time. The AppImage has to sit in a folder you can
+  write to.
+- **Source build:** the status bar shows how many new commits there are (hover
+  for the list). Update with `git pull && cargo build --release`.
+
+**Preferences → Updates** turns the automatic checks off, or checks right
+away. The checks only talk to GitHub.
+
 ---
 
 ## Architecture
@@ -174,6 +219,7 @@ src/
 ├── events.rs          UiEvent channel + repaint/Show/Quit waker
 ├── ui.rs              egui app: menu bar, sidebar, table, transport, dialogs, drag & drop
 ├── tray.rs            ksni StatusNotifierItem (Show / Stop all / Quit)
+├── update.rs          GitHub release check, AppImage download + atomic swap, restart
 ├── audio/
 │   ├── mod.rs         Controller (play/stop/seek/volume/mode), LRU clip cache, loader threads
 │   ├── engine.rs      lock-free real-time mixer shared by both PipeWire streams
@@ -184,6 +230,9 @@ src/
 └── hotkeys/
     ├── mod.rs         evdev scanner / per-device readers / dispatcher, capture mode
     └── keys.rs        Hotkey type, modifier handling, key names
+build.rs               stamps the binary with its git commit (read from .git, no git binary)
+packaging/             desktop file, icon, build-appimage.sh
+.github/workflows/     appimage.yml: build, test, package and publish on every push to main
 ```
 
 ### Audio graph
@@ -227,18 +276,23 @@ src/
 | `pipewire` | PipeWire main loop: registry, links, stream callbacks |
 | `loader-play`, `loader-bg` | decode on trigger / preload the library and learn durations |
 | `hotkey-scan`, `hotkey-dev` ×N, `hotkey-dispatch` | find keyboards, read events, match bindings |
+| `updater` | release checks and AppImage downloads (sleeps between checks) |
 | tray, config saver, signal handler, instance listener | small helpers |
 
 The GUI, hotkeys and tray all call the same cheap-to-clone `Controller`, so a
 hotkey never waits for the GUI thread (which may be hidden or throttled).
 
-### Dependencies (all Rust, no subprocesses)
+### Dependencies (all Rust)
+
+The one process the app ever starts is its own updated AppImage, when you
+click **Restart** after an update.
 
 `eframe`/`egui`/`egui_extras` (GUI) · `pipewire` (audio graph) · `symphonia`,
 `ogg`, `opus-rs`, `rusty_aac` (decoding) · `rubato` (resampling) · `arc-swap` (lock-free
 voice) · `evdev` (hotkeys) · `ksni` (tray) · `rfd` via the XDG portal (file
 dialogs) · `serde`, `toml`, `directories` (config) · `signal-hook`,
-`crossbeam-channel`, `log`, `env_logger`, `anyhow`, `libc`.
+`crossbeam-channel`, `log`, `env_logger`, `anyhow`, `libc` · `ureq` with
+rustls, `sha2` (updates).
 
 ## Tests
 

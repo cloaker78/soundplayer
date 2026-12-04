@@ -8,6 +8,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 use crate::hotkeys::Hotkey;
 use crate::pw::DeviceList;
+use crate::update::UpdateState;
 
 #[derive(Debug)]
 pub enum UiEvent {
@@ -28,6 +29,7 @@ pub enum UiEvent {
         paths: Vec<std::path::PathBuf>,
         category: Option<u64>,
     },
+    Update(UpdateState),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

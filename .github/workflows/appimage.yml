@@ -1,0 +1,95 @@
+name: AppImage
+
+# Every push to main that touches code builds an AppImage and replaces the
+# "continuous" release with it. The app's built-in updater follows that release.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: appimage
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Debian 12 (glibc 2.36, PipeWire 0.3.65), so the AppImage runs on any
+    # distribution at least that new.
+    container: debian:bookworm
+    env:
+      SOUNDPLAYER_COMMIT: ${{ github.sha }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config clang libclang-dev \
+            libpipewire-0.3-dev file desktop-file-utils zsync
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Test
+        run: cargo test --release --locked
+      - name: Package
+        env:
+          # No FUSE inside the container.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          curl -fsSLo /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /usr/local/bin/appimagetool
+          packaging/build-appimage.sh
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+      - name: Replace the continuous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          short=${GITHUB_SHA::7}
+          summary=$(printf '%s\n' "$MESSAGE" | head -n1)
+          cat > notes.md <<NOTES
+          The latest build of \`main\`, from commit $GITHUB_SHA${summary:+ ("$summary")}.
+          This release is rebuilt automatically on every push.
+
+          ### Install
+
+          Download **Soundplayer-x86_64.AppImage** below, then:
+
+          \`\`\`bash
+          chmod +x Soundplayer-x86_64.AppImage
+          ./Soundplayer-x86_64.AppImage
+          \`\`\`
+
+          It updates itself: every few hours it checks this release and installs newer builds in
+          place. You can turn that off in *Preferences*.
+
+          Needs PipeWire and glibc 2.36 or newer (Arch, CachyOS, Fedora 37+, Debian 12+,
+          Ubuntu 22.10+). Global hotkeys need read access to your keyboards; see the
+          [README](https://github.com/${GH_REPO}#3-enable-global-hotkeys-evdev).
+          NOTES
+          gh release delete continuous --cleanup-tag --yes || true
+          gh release create continuous dist/* --target "$GITHUB_SHA" --latest \
+            --title "Soundplayer (latest build, $short)" --notes-file notes.md

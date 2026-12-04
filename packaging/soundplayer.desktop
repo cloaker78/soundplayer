@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Soundplayer
+GenericName=Soundboard
+Comment=Play sounds through a virtual microphone for Discord and games
+Exec=soundplayer
+Icon=soundplayer
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=sound;microphone;mic;discord;pipewire;
+StartupWMClass=soundplayer

@@ -16,6 +16,7 @@ use crate::config::{self, Category, Config, Sound};
 use crate::events::{Notifier, UiEvent, Wake};
 use crate::hotkeys::{Action, Hotkey, HotkeyManager, KEY_ESC};
 use crate::pw::{DeviceInfo, DeviceList, PwHandle, VMIC_DESC};
+use crate::update::{self, Status as UpdateStatus, UpdateState, Updater};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HotkeyTarget {
@@ -35,6 +36,7 @@ pub struct SoundplayerApp {
     cfg: Config,
     controller: Controller,
     hotkeys: HotkeyManager,
+    updater: Updater,
     pw: Arc<PwHandle>,
     notifier: Notifier,
     events: Receiver<UiEvent>,
@@ -51,6 +53,7 @@ pub struct SoundplayerApp {
     devices: DeviceList,
     pw_error: Option<String>,
     hotkey_warning: String,
+    update: UpdateState,
     message: Option<(String, bool, Instant)>,
     dialog: Option<Dialog>,
     show_prefs: bool,
@@ -62,6 +65,7 @@ pub struct AppParts {
     pub cfg: Config,
     pub controller: Controller,
     pub hotkeys: HotkeyManager,
+    pub updater: Updater,
     pub pw: Arc<PwHandle>,
     pub notifier: Notifier,
     pub events: Receiver<UiEvent>,
@@ -96,6 +100,7 @@ impl SoundplayerApp {
             cfg: p.cfg,
             controller: p.controller,
             hotkeys: p.hotkeys,
+            updater: p.updater,
             pw: p.pw,
             notifier: p.notifier,
             events: p.events,
@@ -110,6 +115,7 @@ impl SoundplayerApp {
             devices: DeviceList::default(),
             pw_error: None,
             hotkey_warning: String::new(),
+            update: UpdateState::default(),
             message: None,
             dialog: None,
             show_prefs: false,
@@ -180,6 +186,7 @@ impl SoundplayerApp {
                 }
                 UiEvent::HotkeyStatus(s) => self.hotkey_warning = s,
                 UiEvent::AddPaths { paths, category } => self.add_paths(&paths, category),
+                UiEvent::Update(s) => self.update = s,
             }
         }
         while let Ok(w) = self.wake.try_recv() {
@@ -462,6 +469,7 @@ impl SoundplayerApp {
             };
             ui.label(RichText::new(vm_text).small().color(vm_color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.update_indicator(ui);
                 if let Some((msg, is_err, at)) = &self.message
                     && at.elapsed() < Duration::from_secs(8)
                 {
@@ -475,6 +483,57 @@ impl SoundplayerApp {
             });
         });
         ui.add_space(2.0);
+    }
+
+    /// Status-bar note about a new version; nothing while up to date.
+    fn update_indicator(&mut self, ui: &mut Ui) {
+        let new = new_commits(self.update.behind_by);
+        match &self.update.status {
+            UpdateStatus::Downloading(f) => {
+                ui.label(RichText::new(format!("⬇ Updating… {:.0}%", f * 100.0)).small().color(Color32::GRAY));
+            }
+            UpdateStatus::Installed => {
+                if ui.small_button("Restart").on_hover_text("Restart now to run the new version").clicked() {
+                    self.restart_for_update(ui.ctx());
+                }
+                ui.label(
+                    RichText::new(format!("⬆ Update installed ({new})"))
+                        .small()
+                        .color(Color32::from_rgb(110, 200, 120)),
+                )
+                .on_hover_text(self.commit_list());
+            }
+            UpdateStatus::Available => {
+                let tip = format!(
+                    "This copy was built from source, so it can't update itself.\n\
+                     Run \"git pull && cargo build --release\", or switch to the AppImage, \
+                     which updates itself.\n\n{}",
+                    self.commit_list()
+                );
+                ui.label(RichText::new(format!("⬆ {new} on GitHub")).small().color(Color32::from_rgb(110, 170, 230)))
+                    .on_hover_text(tip);
+            }
+            UpdateStatus::Failed(e) if self.update.behind_by > 0 => {
+                ui.label(RichText::new("⚠ update failed").small().color(Color32::from_rgb(230, 170, 60)))
+                    .on_hover_text(e);
+            }
+            _ => {}
+        }
+    }
+
+    fn commit_list(&self) -> String {
+        let mut text: String = self.update.commits.iter().map(|c| format!("• {c}\n")).collect();
+        let more = self.update.behind_by as usize - self.update.commits.len().min(self.update.behind_by as usize);
+        if more > 0 {
+            text.push_str(&format!("…and {more} more\n"));
+        }
+        text.trim_end().to_string()
+    }
+
+    fn restart_for_update(&mut self, ctx: &egui::Context) {
+        update::request_restart();
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn table(&mut self, ui: &mut Ui, st: PlaybackState, visible: &[u64]) {
@@ -939,6 +998,63 @@ impl SoundplayerApp {
                         self.dirty = true;
                     }
                     ui.end_row();
+
+                    ui.label("Updates");
+                    let auto_label = if update::is_appimage() {
+                        "Install new versions from GitHub automatically"
+                    } else {
+                        "Check GitHub for new commits"
+                    };
+                    if ui.checkbox(&mut self.cfg.auto_update, auto_label).changed() {
+                        self.updater.set_auto(self.cfg.auto_update);
+                        self.dirty = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Version");
+                    ui.horizontal(|ui| {
+                        let commit =
+                            if update::COMMIT.is_empty() { "unknown commit" } else { update::short(update::COMMIT) };
+                        let kind = if update::is_appimage() { "AppImage" } else { "source build" };
+                        ui.label(
+                            RichText::new(format!("{} ({commit}, {kind})", env!("CARGO_PKG_VERSION"))).monospace(),
+                        );
+                        let busy = matches!(self.update.status, UpdateStatus::Checking | UpdateStatus::Downloading(_));
+                        if ui.add_enabled(!busy, egui::Button::new("Check now")).clicked() {
+                            self.updater.check_now();
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("");
+                    let new = new_commits(self.update.behind_by);
+                    let (text, color) = match &self.update.status {
+                        UpdateStatus::Idle => (String::new(), Color32::GRAY),
+                        UpdateStatus::Checking => ("Checking GitHub…".into(), Color32::GRAY),
+                        UpdateStatus::UpToDate => ("Up to date".into(), Color32::GRAY),
+                        UpdateStatus::Downloading(f) => {
+                            (format!("Downloading the update… {:.0}%", f * 100.0), Color32::GRAY)
+                        }
+                        UpdateStatus::Installed => {
+                            (format!("Update installed ({new}). Restart to use it."), Color32::from_rgb(110, 200, 120))
+                        }
+                        UpdateStatus::Available => {
+                            (format!("{new} on GitHub. Pull and rebuild to update."), Color32::from_rgb(110, 170, 230))
+                        }
+                        UpdateStatus::Failed(e) => {
+                            (format!("Update check failed: {e}"), Color32::from_rgb(230, 90, 80))
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        let r = ui.label(RichText::new(text).small().color(color));
+                        if !self.update.commits.is_empty() {
+                            r.on_hover_text(self.commit_list());
+                        }
+                        if self.update.status == UpdateStatus::Installed && ui.small_button("Restart").clicked() {
+                            self.restart_for_update(ui.ctx());
+                        }
+                    });
+                    ui.end_row();
                 });
                 ui.separator();
                 ui.label(
@@ -995,6 +1111,10 @@ enum RowAction {
 }
 
 /// Returns `Some(new_selection)` when the user picked something.
+fn new_commits(n: u32) -> String {
+    if n == 1 { "1 new commit".into() } else { format!("{n} new commits") }
+}
+
 fn device_combo(
     ui: &mut Ui,
     id: &str,
