@@ -106,7 +106,15 @@ fn use_x11() -> bool {
     }
 }
 
+/// Inside the AppImage the binary is started as `AppRun`; name the process
+/// after the app so task managers and `pkill soundplayer` find it.
+fn set_process_name() {
+    // SAFETY: PR_SET_NAME reads a NUL-terminated string of at most 16 bytes.
+    unsafe { libc::prctl(libc::PR_SET_NAME, c"soundplayer".as_ptr()) };
+}
+
 fn main() -> Result<()> {
+    set_process_name();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,symphonia=error")).init();
     let start_hidden = std::env::args().any(|a| a == "--hidden" || a == "--tray");
 
