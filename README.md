@@ -313,6 +313,13 @@ cargo test --release -- --ignored live_virtual_mic --nocapture
 SOUNDPLAYER_TEST_DIR=~/Music/sounds cargo test --release -- --ignored decode_dir --nocapture
 ```
 
+This one asks GitHub what the updater would do for the current build. It only
+reads, unless you set the variables described in `src/update.rs`:
+
+```bash
+cargo test --release -- --ignored live_update_check --nocapture
+```
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

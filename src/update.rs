@@ -332,7 +332,8 @@ impl Checker {
         file.sync_all().context("saving the update")?;
         drop(file);
 
-        let mode = fs::metadata(target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o755) | 0o111;
+        // Keep the old file's mode; just make sure its owner can still run it.
+        let mode = fs::metadata(target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o755) | 0o100;
         fs::set_permissions(tmp, fs::Permissions::from_mode(mode)).context("making the update executable")?;
         fs::rename(tmp, target).with_context(|| format!("replacing {}", target.display()))?;
         Ok(())
@@ -393,9 +394,11 @@ mod tests {
     use super::*;
 
     /// `cargo test --release -- --ignored live_update_check --nocapture`
-    /// Asks GitHub what this build would do. Never downloads anything: a test
-    /// binary doesn't run from an AppImage. Build with
-    /// `SOUNDPLAYER_COMMIT=<older sha>` to see the "new commits" path.
+    /// Asks GitHub what this build would do. Build with
+    /// `SOUNDPLAYER_COMMIT=<older sha>` to see the "new commits" path. To run
+    /// the download and swap too, also set `APPIMAGE` to a throwaway file and
+    /// `APPDIR` to a folder containing the test binary (`target/release/build`):
+    /// the file then gets replaced by the release's AppImage.
     #[test]
     #[ignore]
     fn live_update_check() {
